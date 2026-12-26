@@ -48,9 +48,10 @@ class TestParser(unittest.TestCase):
         self.assertFalse(is_valid_public_host("invalid"))
 
     def test_parse_vless_reality(self):
+        fake_pbk = "A" * 43
         uri = (
             "vless://11111111-1111-1111-1111-111111111111@45.67.89.10:443"
-            "?type=tcp&security=reality&sni=www.microsoft.com&pbk=AbCdEfGh123456&sid=a1b2&fp=chrome#old"
+            f"?type=tcp&security=reality&sni=www.microsoft.com&pbk={fake_pbk}&sid=a1b2&fp=chrome#old"
         )
         node = parse_uri(uri, source="tg:test")
         self.assertIsNotNone(node)
@@ -66,7 +67,7 @@ class TestParser(unittest.TestCase):
         assert outbound is not None
         self.assertEqual(outbound["protocol"], "vless")
         self.assertEqual(outbound["streamSettings"]["security"], "reality")
-        self.assertEqual(outbound["streamSettings"]["realitySettings"]["publicKey"], "AbCdEfGh123456")
+        self.assertEqual(outbound["streamSettings"]["realitySettings"]["publicKey"], fake_pbk)
 
     def test_parse_vmess_and_rewrite_remark(self):
         uri = _make_vmess("8.8.4.4")
