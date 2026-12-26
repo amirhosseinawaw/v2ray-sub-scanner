@@ -135,8 +135,6 @@ def _build_stream_settings(
         tls_cfg: dict = {
             "fingerprint": fp,
         }
-        if params.get("allowInsecure", "0") in ("1", "true"):
-            tls_cfg["allowInsecure"] = True
         if sni:
             tls_cfg["serverName"] = sni
         if alpn:
@@ -452,7 +450,7 @@ def _run_single_xray_batch(
 
     cfg_path = ""
     proc = None
-    stderr_file = None
+    log_file = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".json", encoding="utf-8", delete=False
@@ -460,11 +458,11 @@ def _run_single_xray_batch(
             json.dump(cfg, tmp)
             cfg_path = tmp.name
 
-        stderr_file = tempfile.TemporaryFile()
+        log_file = tempfile.TemporaryFile()
         proc = subprocess.Popen(
             [xray_path, "run", "-c", cfg_path],
-            stdout=subprocess.DEVNULL,
-            stderr=stderr_file,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
         )
         # Wait briefly for xray to bind local SOCKS5 ports.
         ready_deadline = time.perf_counter() + 4.0
@@ -481,8 +479,8 @@ def _run_single_xray_batch(
         if proc.poll() is not None:
             err_text = ""
             try:
-                stderr_file.seek(0)
-                err_text = stderr_file.read(4096).decode("utf-8", errors="ignore").strip()
+                log_file.seek(0)
+                err_text = log_file.read(4096).decode("utf-8", errors="ignore").strip()
             except Exception:
                 pass
             if len(batch) == 1:
@@ -523,9 +521,9 @@ def _run_single_xray_batch(
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 proc.kill()
-        if stderr_file is not None:
+        if log_file is not None:
             try:
-                stderr_file.close()
+                log_file.close()
             except Exception:
                 pass
         if cfg_path and os.path.exists(cfg_path):
