@@ -1,0 +1,7 @@
+.env
+__pycache__/
+*.py[cod]
+bin/
+output/
+.pytest_cache/
+*.log
