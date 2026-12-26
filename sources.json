@@ -1,0 +1,49 @@
+{
+  "settings": {
+    "request_timeout": 12,
+    "tcp_timeout": 2.5,
+    "xray_timeout": 6.0,
+    "tcp_workers": 60,
+    "xray_batch_size": 25,
+    "max_candidates_to_tcp": 600,
+    "max_candidates_to_xray": 150,
+    "max_final_configs": 200,
+    "top_n": 50,
+    "test_url": "https://www.gstatic.com/generate_204",
+    "max_latency_ms": 4000,
+    "min_per_protocol": 0
+  },
+  "telegram_channels": [
+    "V2RayRootFree",
+    "v2ray_free_conf",
+    "PrivateVPNs",
+    "ConfigsHUB",
+    "v2rayngvpn",
+    "free4allVPN",
+    "v2ray_outlineir"
+  ],
+  "telegram_channel_list_urls": [],
+  "max_dynamic_telegram_channels": 25,
+  "github_raw_urls": [
+    "https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions/v2ray/all_sub.txt",
+    "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/configs_base64.txt",
+    "https://raw.githubusercontent.com/barry-far/V2ray-Config/main/All_Configs_Sub.txt"
+  ],
+  "github_search": {
+    "enabled": true,
+    "queries": [
+      "v2ray free config sub pushed:>2026-01-01",
+      "xray subscription vless pushed:>2026-01-01"
+    ],
+    "max_repos_per_query": 5,
+    "candidate_files": [
+      "All_Configs_Sub.txt",
+      "sub.txt",
+      "sub_base64.txt",
+      "config.txt",
+      "configs.txt",
+      "verified/configs_base64.txt",
+      "subscriptions/v2ray/all_sub.txt"
+    ]
+  }
+}
