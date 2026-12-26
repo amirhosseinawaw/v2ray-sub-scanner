@@ -485,12 +485,12 @@ def _run_single_xray_batch(
                 pass
             if len(batch) == 1:
                 if verbose:
-                    short_err = err_text.splitlines()[-1][:140] if err_text else "unknown"
-                    print(f"    - dropped invalid {batch[0][0].protocol} node: {short_err}")
+                    short_err = err_text.splitlines()[-1][-220:] if err_text else "unknown"
+                    print(f"    - dropped invalid {batch[0][0].protocol} node: ...{short_err}")
                 return []
             if depth == 0 and verbose and err_text:
-                last_line = err_text.splitlines()[-1][:160]
-                print(f"  ! Batch rejected by Xray ({last_line}); isolating bad nodes...")
+                last_line = err_text.splitlines()[-1][-260:]
+                print(f"  ! Batch rejected by Xray (...{last_line}); isolating bad nodes...")
             mid = len(batch) // 2
             left = _run_single_xray_batch(batch[:mid], xray_path, test_url, timeout, max_latency_ms, verbose, depth + 1)
             right = _run_single_xray_batch(batch[mid:], xray_path, test_url, timeout, max_latency_ms, verbose, depth + 1)
