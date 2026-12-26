@@ -1,0 +1,73 @@
+name: Auto Update Proxy Subscription
+
+on:
+  schedule:
+    # Minimum interval allowed by GitHub Actions is 5 minutes.
+    # For true 60-second updates, run `main.py --loop --interval 60 --publish gist`
+    # on a PC, VPS, or Termux (see README.md).
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sub-scanner-update
+  cancel-in-progress: false
+
+jobs:
+  scan-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache Xray-core binary
+        id: cache-xray
+        uses: actions/cache@v4
+        with:
+          path: bin/xray
+          key: xray-core-linux-64-v1
+
+      - name: Download latest Xray-core
+        if: steps.cache-xray.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          mkdir -p bin
+          curl -sSL -o /tmp/xray.zip "https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip"
+          unzip -o /tmp/xray.zip xray -d bin/
+          chmod +x bin/xray
+          rm -f /tmp/xray.zip
+
+      - name: Run scanner (Telegram + GitHub + Xray verify)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          XRAY_PATH: ${{ github.workspace }}/bin/xray
+        run: |
+          python main.py --mode auto --output output --publish none
+
+      - name: Publish single-commit snapshot to subs branch
+        shell: bash
+        run: |
+          if [ ! -f output/sub_base64.txt ]; then
+            echo "No output generated"
+            exit 1
+          fi
+          TMP_DIR=$(mktemp -d)
+          cp -r output/* "$TMP_DIR/"
+          cd "$TMP_DIR"
+          git init -b subs
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git add -A
+          git commit -m "chore: auto-update subscription ($(date -u '+%Y-%m-%d %H:%M UTC'))"
+          git push --force origin subs
+          rm -rf "$TMP_DIR"
