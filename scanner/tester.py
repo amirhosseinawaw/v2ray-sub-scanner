@@ -209,17 +209,20 @@ def node_to_xray_outbound(node: ProxyNode, tag: str) -> dict | None:
             stream = _build_stream_settings(node.network, node.security, qs, default_sni=node.host)
             if not stream:
                 return None
-            user: dict = {
+            # Xray-core 26.12.22+ requires flat outbound settings (no vnext array).
+            settings: dict = {
+                "address": node.host,
+                "port": node.port,
                 "id": node.credential,
                 "encryption": qs.get("encryption", "none") or "none",
             }
             flow = qs.get("flow", "")
             if flow in ("xtls-rprx-vision", "xtls-rprx-vision-udp443"):
-                user["flow"] = flow
+                settings["flow"] = flow
             return {
                 "tag": tag,
                 "protocol": "vless",
-                "settings": {"vnext": [{"address": node.host, "port": node.port, "users": [user]}]},
+                "settings": settings,
                 "streamSettings": stream,
             }
 
@@ -233,7 +236,9 @@ def node_to_xray_outbound(node: ProxyNode, tag: str) -> dict | None:
                 "tag": tag,
                 "protocol": "trojan",
                 "settings": {
-                    "servers": [{"address": node.host, "port": node.port, "password": node.credential}]
+                    "address": node.host,
+                    "port": node.port,
+                    "password": node.credential,
                 },
                 "streamSettings": stream,
             }
@@ -252,15 +257,10 @@ def node_to_xray_outbound(node: ProxyNode, tag: str) -> dict | None:
                 "fp": str(data.get("fp") or "chrome"),
                 "alpn": str(data.get("alpn") or ""),
                 "headerType": str(data.get("type") or ""),
-                "allowInsecure": "1" if str(data.get("insecure", "0")) in ("1", "true") else "0",
             }
             stream = _build_stream_settings(node.network, node.security, params, default_sni=node.host)
             if not stream:
                 return None
-            try:
-                alter_id = int(data.get("aid", 0) or 0)
-            except ValueError:
-                alter_id = 0
             scy = str(data.get("scy") or "auto").lower()
             if scy not in VMESS_SECURITY:
                 scy = "auto"
@@ -268,19 +268,10 @@ def node_to_xray_outbound(node: ProxyNode, tag: str) -> dict | None:
                 "tag": tag,
                 "protocol": "vmess",
                 "settings": {
-                    "vnext": [
-                        {
-                            "address": node.host,
-                            "port": node.port,
-                            "users": [
-                                {
-                                    "id": node.credential,
-                                    "alterId": alter_id,
-                                    "security": scy,
-                                }
-                            ],
-                        }
-                    ]
+                    "address": node.host,
+                    "port": node.port,
+                    "id": node.credential,
+                    "security": scy,
                 },
                 "streamSettings": stream,
             }
@@ -294,14 +285,10 @@ def node_to_xray_outbound(node: ProxyNode, tag: str) -> dict | None:
                 "tag": tag,
                 "protocol": "shadowsocks",
                 "settings": {
-                    "servers": [
-                        {
-                            "address": node.host,
-                            "port": node.port,
-                            "method": method,
-                            "password": password,
-                        }
-                    ]
+                    "address": node.host,
+                    "port": node.port,
+                    "method": method,
+                    "password": password,
                 },
             }
     except Exception:
