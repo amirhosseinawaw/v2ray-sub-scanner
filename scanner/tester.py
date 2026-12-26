@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import socket
 import ssl
@@ -17,6 +18,23 @@ from .parser import ProxyNode
 
 # Protocols Xray-core natively supports in our outbound converter.
 XRAY_SUPPORTED = {"vless", "vmess", "trojan", "ss"}
+
+UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+HEX_RE = re.compile(r"^[0-9a-fA-F]*$")
+SS_METHODS = {
+    "aes-128-gcm",
+    "aes-256-gcm",
+    "chacha20-ietf-poly1305",
+    "xchacha20-ietf-poly1305",
+    "2022-blake3-aes-128-gcm",
+    "2022-blake3-aes-256-gcm",
+    "2022-blake3-chacha20-poly1305",
+    "none",
+    "plain",
+}
+VMESS_SECURITY = {"aes-128-gcm", "chacha20-poly1305", "auto", "none", "zero"}
 
 
 def find_xray_binary(explicit_path: str | None = None) -> str | None:
@@ -115,27 +133,33 @@ def _build_stream_settings(
 
     if sec == "tls":
         tls_cfg: dict = {
-            "allowInsecure": params.get("allowInsecure", "0") in ("1", "true"),
             "fingerprint": fp,
         }
+        if params.get("allowInsecure", "0") in ("1", "true"):
+            tls_cfg["allowInsecure"] = True
         if sni:
             tls_cfg["serverName"] = sni
         if alpn:
             tls_cfg["alpn"] = alpn
         stream["tlsSettings"] = tls_cfg
     elif sec == "reality":
-        pbk = params.get("pbk", "")
-        if not pbk:
+        pbk = params.get("pbk", "").strip()
+        sid = params.get("sid", "").strip()
+        if not pbk or len(pbk) < 40 or not re.fullmatch(r"[A-Za-z0-9+/=_-]+", pbk):
             return {}
+        if len(sid) > 16 or len(sid) % 2 != 0 or not HEX_RE.fullmatch(sid):
+            sid = ""
         reality_cfg: dict = {
             "fingerprint": fp,
             "publicKey": pbk,
-            "shortId": params.get("sid", ""),
+            "shortId": sid,
             "spiderX": unquote(params.get("spx", "")),
         }
         if sni:
             reality_cfg["serverName"] = sni
         stream["realitySettings"] = reality_cfg
+    elif sec != "none":
+        return {}
 
     if net == "ws":
         ws_cfg: dict = {"path": unquote(params.get("path", "/") or "/")}
@@ -180,6 +204,8 @@ def node_to_xray_outbound(node: ProxyNode, tag: str) -> dict | None:
     """Convert a ProxyNode into an Xray outbound dictionary. Returns None if unsupported."""
     try:
         if node.protocol == "vless":
+            if not UUID_RE.match(node.credential):
+                return None
             parsed = urlparse(node.raw_uri)
             qs = {k: v[0] for k, v in parse_qs(parsed.query).items()}
             stream = _build_stream_settings(node.network, node.security, qs, default_sni=node.host)
@@ -190,7 +216,7 @@ def node_to_xray_outbound(node: ProxyNode, tag: str) -> dict | None:
                 "encryption": qs.get("encryption", "none") or "none",
             }
             flow = qs.get("flow", "")
-            if flow:
+            if flow in ("xtls-rprx-vision", "xtls-rprx-vision-udp443"):
                 user["flow"] = flow
             return {
                 "tag": tag,
@@ -215,6 +241,8 @@ def node_to_xray_outbound(node: ProxyNode, tag: str) -> dict | None:
             }
 
         if node.protocol == "vmess":
+            if not UUID_RE.match(node.credential):
+                return None
             data = node.extra
             if not data:
                 return None
@@ -235,6 +263,9 @@ def node_to_xray_outbound(node: ProxyNode, tag: str) -> dict | None:
                 alter_id = int(data.get("aid", 0) or 0)
             except ValueError:
                 alter_id = 0
+            scy = str(data.get("scy") or "auto").lower()
+            if scy not in VMESS_SECURITY:
+                scy = "auto"
             return {
                 "tag": tag,
                 "protocol": "vmess",
@@ -247,7 +278,7 @@ def node_to_xray_outbound(node: ProxyNode, tag: str) -> dict | None:
                                 {
                                     "id": node.credential,
                                     "alterId": alter_id,
-                                    "security": str(data.get("scy") or "auto"),
+                                    "security": scy,
                                 }
                             ],
                         }
@@ -257,11 +288,10 @@ def node_to_xray_outbound(node: ProxyNode, tag: str) -> dict | None:
             }
 
         if node.protocol == "ss":
-            method = node.extra.get("method", "")
+            method = node.extra.get("method", "").lower()
             password = node.extra.get("password", "")
-            if not method or not password:
+            if not method or not password or method not in SS_METHODS:
                 return None
-            # Modern Xray supports AEAD & 2022 ciphers cleanly.
             return {
                 "tag": tag,
                 "protocol": "shadowsocks",
@@ -376,6 +406,135 @@ def _find_free_ports(count: int) -> list[int]:
     return ports
 
 
+def _run_single_xray_batch(
+    batch: list[tuple[ProxyNode, dict]],
+    xray_path: str,
+    test_url: str,
+    timeout: float,
+    max_latency_ms: float,
+    verbose: bool,
+    depth: int = 0,
+) -> list[ProxyNode]:
+    """Run a batch of outbounds in one Xray process; bisect automatically if Xray rejects a bad entry."""
+    if not batch:
+        return []
+    ports = _find_free_ports(len(batch))
+
+    inbounds = []
+    outbounds = []
+    rules = []
+    port_node_map: list[tuple[int, ProxyNode]] = []
+
+    for i, ((node, outbound), port) in enumerate(zip(batch, ports)):
+        in_tag = f"in_{i}"
+        out_tag = f"out_{i}"
+        ob_copy = dict(outbound)
+        ob_copy["tag"] = out_tag
+        inbounds.append(
+            {
+                "tag": in_tag,
+                "listen": "127.0.0.1",
+                "port": port,
+                "protocol": "socks",
+                "settings": {"udp": False, "auth": "noauth"},
+            }
+        )
+        outbounds.append(ob_copy)
+        rules.append({"type": "field", "inboundTag": [in_tag], "outboundTag": out_tag})
+        port_node_map.append((port, node))
+
+    cfg = {
+        "log": {"loglevel": "error"},
+        "inbounds": inbounds,
+        "outbounds": outbounds,
+        "routing": {"rules": rules},
+    }
+
+    cfg_path = ""
+    proc = None
+    stderr_file = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".json", encoding="utf-8", delete=False
+        ) as tmp:
+            json.dump(cfg, tmp)
+            cfg_path = tmp.name
+
+        stderr_file = tempfile.TemporaryFile()
+        proc = subprocess.Popen(
+            [xray_path, "run", "-c", cfg_path],
+            stdout=subprocess.DEVNULL,
+            stderr=stderr_file,
+        )
+        # Wait briefly for xray to bind local SOCKS5 ports.
+        ready_deadline = time.perf_counter() + 4.0
+        first_port = ports[0]
+        while time.perf_counter() < ready_deadline:
+            if proc.poll() is not None:
+                break
+            try:
+                with socket.create_connection(("127.0.0.1", first_port), timeout=0.2):
+                    break
+            except Exception:
+                time.sleep(0.1)
+
+        if proc.poll() is not None:
+            err_text = ""
+            try:
+                stderr_file.seek(0)
+                err_text = stderr_file.read(4096).decode("utf-8", errors="ignore").strip()
+            except Exception:
+                pass
+            if len(batch) == 1:
+                if verbose:
+                    short_err = err_text.splitlines()[-1][:140] if err_text else "unknown"
+                    print(f"    - dropped invalid {batch[0][0].protocol} node: {short_err}")
+                return []
+            if depth == 0 and verbose and err_text:
+                last_line = err_text.splitlines()[-1][:160]
+                print(f"  ! Batch rejected by Xray ({last_line}); isolating bad nodes...")
+            mid = len(batch) // 2
+            left = _run_single_xray_batch(batch[:mid], xray_path, test_url, timeout, max_latency_ms, verbose, depth + 1)
+            right = _run_single_xray_batch(batch[mid:], xray_path, test_url, timeout, max_latency_ms, verbose, depth + 1)
+            return left + right
+
+        working: list[ProxyNode] = []
+        with ThreadPoolExecutor(max_workers=len(port_node_map)) as pool:
+            futs = {
+                pool.submit(_socks5_http_probe, port, test_url, timeout): node
+                for port, node in port_node_map
+            }
+            for fut in as_completed(futs):
+                node = futs[fut]
+                try:
+                    rtt = fut.result()
+                except Exception:
+                    rtt = None
+                if rtt is not None and rtt <= max_latency_ms:
+                    node.real_latency_ms = rtt
+                    node.alive = True
+                    node.test_method = "xray"
+                    working.append(node)
+        return working
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        if stderr_file is not None:
+            try:
+                stderr_file.close()
+            except Exception:
+                pass
+        if cfg_path and os.path.exists(cfg_path):
+            try:
+                os.remove(cfg_path)
+            except Exception:
+                pass
+
+
 def run_xray_stage(
     nodes: list[ProxyNode],
     xray_path: str,
@@ -408,97 +567,16 @@ def run_xray_stage(
     verified: list[ProxyNode] = []
     for start_idx in range(0, len(eligible), batch_size):
         batch = eligible[start_idx : start_idx + batch_size]
-        ports = _find_free_ports(len(batch))
-
-        inbounds = []
-        outbounds = []
-        rules = []
-        port_node_map: list[tuple[int, ProxyNode]] = []
-
-        for i, ((node, outbound), port) in enumerate(zip(batch, ports)):
-            in_tag = f"in_{i}"
-            out_tag = f"out_{i}"
-            outbound["tag"] = out_tag
-            inbounds.append(
-                {
-                    "tag": in_tag,
-                    "listen": "127.0.0.1",
-                    "port": port,
-                    "protocol": "socks",
-                    "settings": {"udp": False, "auth": "noauth"},
-                }
+        verified.extend(
+            _run_single_xray_batch(
+                batch=batch,
+                xray_path=xray_path,
+                test_url=test_url,
+                timeout=timeout,
+                max_latency_ms=max_latency_ms,
+                verbose=verbose,
             )
-            outbounds.append(outbound)
-            rules.append({"type": "field", "inboundTag": [in_tag], "outboundTag": out_tag})
-            port_node_map.append((port, node))
-
-        cfg = {
-            "log": {"loglevel": "none"},
-            "inbounds": inbounds,
-            "outbounds": outbounds,
-            "routing": {"rules": rules},
-        }
-
-        cfg_path = ""
-        proc = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".json", encoding="utf-8", delete=False
-            ) as tmp:
-                json.dump(cfg, tmp)
-                cfg_path = tmp.name
-
-            proc = subprocess.Popen(
-                [xray_path, "run", "-c", cfg_path],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            # Wait briefly for xray to bind local SOCKS5 ports.
-            ready_deadline = time.perf_counter() + 4.0
-            first_port = ports[0]
-            while time.perf_counter() < ready_deadline:
-                if proc.poll() is not None:
-                    break
-                try:
-                    with socket.create_connection(("127.0.0.1", first_port), timeout=0.2):
-                        break
-                except Exception:
-                    time.sleep(0.1)
-
-            if proc.poll() is not None:
-                if verbose:
-                    print(f"  ! Batch {start_idx // batch_size + 1} failed to start in Xray (skipping)")
-                continue
-
-            with ThreadPoolExecutor(max_workers=len(port_node_map)) as pool:
-                futs = {
-                    pool.submit(_socks5_http_probe, port, test_url, timeout): node
-                    for port, node in port_node_map
-                }
-                for fut in as_completed(futs):
-                    node = futs[fut]
-                    try:
-                        rtt = fut.result()
-                    except Exception:
-                        rtt = None
-                    if rtt is not None and rtt <= max_latency_ms:
-                        node.real_latency_ms = rtt
-                        node.alive = True
-                        node.test_method = "xray"
-                        verified.append(node)
-        finally:
-            if proc is not None and proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-            if cfg_path and os.path.exists(cfg_path):
-                try:
-                    os.remove(cfg_path)
-                except Exception:
-                    pass
-
+        )
         if verbose:
             done = min(start_idx + batch_size, len(eligible))
             print(f"  ... checked {done}/{len(eligible)} | working so far: {len(verified)}")
