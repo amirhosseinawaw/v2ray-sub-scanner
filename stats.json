@@ -1,0 +1,60 @@
+{
+  "updated_utc": "2027-01-02T15:49:03Z",
+  "updated_tehran": "2027-01-02 19:19:03 +03:30",
+  "test_mode": "xray",
+  "duration_sec": 56.4,
+  "raw_uris_found": 14663,
+  "unique_valid_nodes": 9857,
+  "working_nodes": 97,
+  "best_latency_ms": 61.6,
+  "avg_latency_ms": 482.1,
+  "protocols": {
+    "vless": 57,
+    "vmess": 23,
+    "ss": 14,
+    "trojan": 3
+  },
+  "active_sources": 11,
+  "top_sources": [
+    [
+      "gh:barry-far/V2ray-Config/main/All_Configs_Sub.txt",
+      5843
+    ],
+    [
+      "gh:0xRadikal/Free-v2ray-Configs/main/verified/configs_base64.txt",
+      4170
+    ],
+    [
+      "gh:MatinGhanbari/v2ray-configs/main/subscriptions/v2ray/all_s...",
+      3950
+    ],
+    [
+      "gh:komoterdon/free-sub/main/sub.txt",
+      480
+    ],
+    [
+      "tg:v2rayngvpn",
+      112
+    ],
+    [
+      "tg:PrivateVPNs",
+      20
+    ],
+    [
+      "tg:V2RayRootFree",
+      20
+    ],
+    [
+      "tg:free4allVPN",
+      19
+    ],
+    [
+      "tg:v2ray_free_conf",
+      19
+    ],
+    [
+      "tg:v2ray_outlineir",
+      16
+    ]
+  ]
+}
